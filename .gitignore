@@ -1,0 +1,17 @@
+# Build output
+/myanonrefresher
+/myanonrefresher-*
+*.exe
+
+# Local config and state (contain your mam_id)
+config.yaml
+*-state.json
+*.tmp
+*.log
+
+# Test and editor files
+*.test
+*.out
+.idea/
+.vscode/
+.DS_Store

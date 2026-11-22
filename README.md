@@ -1,88 +1,167 @@
 # MyAnonRefresher
 
-### Prerequisites
+Keeps your MyAnonamouse (MAM) dynamic seedbox IP up to date. It runs once and exits, so you run it from cron.
 
-Before running the project, ensure you have the following installed:
+Each run:
 
-- **Go**: Version 1.20 or higher
-- **Cron**: For scheduling tasks
-- **Internet Access**: Required for external IP checks
+1. Reads the settings, then the state file.
+2. Asks MAM (`jsonIp.php`) and ipinfo.io for your public IP and ASN. If they differ, it logs a **WARNING** and uses MAM's answer.
+3. Sends the update to MAM (`dynamicSeedbox.php`) with your `mam_id` cookie. This happens on every run, even if the IP hasn't changed, so the cookie is checked every time.
+4. If MAM sends back a new `mam_id`, it saves it to the state file, logs it (last 4 characters only) and uses it from then on.
+5. Logs any IP or ASN change as `IP old → new, ASN old → new`.
+6. Saves the state file and exits with `0` if MAM accepted the update, or `1` otherwise.
 
-### Configuration
+## Requirements
 
-You must create a `config.yaml` file in the `/config` directory (or change the code to point to where the `config.yaml` file will be stored).
+- Go 1.27 or newer to build it
+- cron, or anything else that can run a program on a schedule
+- Internet access to `t.myanonamouse.net` and `ipinfo.io`
 
-Your YAML file should look like this:
+## Settings
+
+Each setting is taken from the first of these that is set: command-line flag, environment variable, `config.yaml`, default.
+
+| Setting | Flag | Environment variable | `config.yaml` key | Default |
+|---|---|---|---|---|
+| Config file | `-config` | `MAR_CONFIG_FILE` | – | `/config/config.yaml` |
+| State file | `-state-file` | `MAR_STATE_FILE` | `state_file` | `/config/myanonrefresher-state.json` |
+| Log file | `-log-file` | `MAR_LOG_FILE` | `log_file` | `/tmp/app.log` |
+| Log level (`debug`, `info`, `warn`, `error`) | `-log-level` | `MAR_LOG_LEVEL` | `log_level` | `info` |
+| Timeout per HTTP request | `-timeout` | `MAR_TIMEOUT` | `timeout` | `10s` |
+| MAM cookie (required) | – | `MAM_ID_FILE` (path to a file holding it), then `MAM_ID` | `mam_id` | – |
+| ipinfo.io token (optional) | – | `IPINFO_TOKEN` | `ipinfo_token` | – |
+
+- The `mam_id` has no flag, so it never shows in `ps` output. The run fails if it is empty.
+- A missing config file is fine at the default path, but it is an error if you name it with `-config` or `MAR_CONFIG_FILE`.
+- Unknown keys in `config.yaml` are an error, which catches typos.
+- Run `myanonrefresher -h` to list the flags.
+
+Example `config.yaml`:
 
 ```yaml
 mam_id: "your_mam_id"
+# Optional (defaults shown):
+# state_file: /config/myanonrefresher-state.json
+# log_file: /tmp/app.log
+# log_level: info
+# timeout: 10s
+# ipinfo_token: "your_token"
 ```
 
-### Customizing Paths
+Keep `config.yaml` private: `chmod 600 /config/config.yaml`.
 
-To configure the code before building/running (only needed if you want to change the location of the cache file and config file), update the following constants within main.go:
-Change (within main.go)
+## State file
 
-	CFG_DIR     = "/config"
-	STATE_DIR   = "/tmp"
+The state file is JSON, written to a temp file and then renamed so it is never left half-written, with permissions `0600`. It holds:
 
+- the IP and ASN MAM last saw, and the IP and ASN ipinfo.io last saw
+- the time of the last run and of the last successful update
+- the last result: HTTP status, MAM's message, and any error
+- the latest `mam_id` MAM rotated to, and a SHA-256 hash of your configured `mam_id`
 
-* CFG_DIR This is where the code will look for your config.yaml 
-* STATE_DIR is where the code will store the IP address hash that is generated.
+If you change the `mam_id` in your config, the program sees that the hash no longer matches and uses your new value instead of the saved one.
 
+By default the state file sits next to `config.yaml` in `/config`, so the latest `mam_id` survives a reboot. The program must be able to write to `/config`. Don't put the state file in `/tmp`, which is often cleared on reboot. If the state file is lost, the program goes back to the `mam_id` in your config, which MAM may have already replaced.
 
+A corrupt state file stops the run with an error rather than being overwritten. Fix or delete it.
 
-### Log File
+The old `/tmp/networkip` hash file is no longer used, so you can delete it.
 
-The log file is stored at `/tmp/app.log`. This path is defined in `Logging/logging.go`. It is recommended to leave this configuration unchanged as it ensures efficient log management. The log file automatically rotates based on the following settings:
+## What gets logged
 
-- **Maximum size**: 5 MB
-- **Maximum backups**: 2
-- **Retention period**: 7 days
+Logs go to the console and to the log file. The log file rotates at 5 MB, keeps 2 compressed backups and drops them after 7 days.
 
-These settings help prevent excessive disk usage while maintaining a history of recent logs. If needed, you can modify these parameters in the `Logging/logging.go` file.
+| Situation | Level |
+|---|---|
+| MAM accepted the update (HTTP 200) | INFO |
+| MAM throttled the update (HTTP 429, e.g. "Last Change too recent"); retried on the next run | WARN |
+| MAM rejected the update (HTTP 403, e.g. invalid cookie or wrong session type) | ERROR |
+| MAM redirected the request, which usually means the cookie is invalid or expired (redirects are not followed) | ERROR |
+| MAM and ipinfo.io report different IPs or ASNs | WARN |
+| MAM rotated the cookie | INFO |
+| IP or ASN changed | INFO |
+| A request failed and is being retried | WARN |
 
-### Building the Binary 
+Every request:
 
-1. Navigate to the `MyAnonRefresher` directory.
-2. Run the following command to build the code into a binary:
+- has a timeout
+- sends the User-Agent `MyAnonRefresher/<version>`
+- is tried up to 3 times if it fails with a network error, bad JSON, HTTP 408 or 5xx
 
-    ```bash
-    go build -o myanonrefresher main.go
-    ```
+A 403, 429 or redirect is not retried within the same run.
 
-   This will create a binary file named `myanonrefresher` in the directory.
-
-3. Move the binary to your desired location and set execute permissions:
-
-    ```bash
-    chmod +x myanonrefresher
-    ```
-
----
-
-### Running Without Building
-
-You can also run the code directly without building a binary. Navigate to the `MyAnonRefresher` directory and execute:
+## Building
 
 ```bash
-go run main.go
+go build -o myanonrefresher .
 ```
 
-### Scheduling with Cron
+For Alpine or any other Linux server, build a static binary. Set `GOARCH` to match the server (`amd64`, `arm64`, …):
 
-1. Open the crontab editor:
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go build -trimpath -ldflags "-s -w -X main.version=$(git describe --always --dirty)" \
+  -o myanonrefresher .
+```
+
+You can also run it without building: `go run .`
+
+## Scheduling with Alpine's `/etc/periodic/15min`
+
+Alpine's root crontab already runs everything in `/etc/periodic/15min` every 15 minutes:
+
+```
+*/15    *       *       *       *       run-parts /etc/periodic/15min
+```
+
+1. Install the binary:
+
     ```bash
-    crontab -e
+    install -m 755 myanonrefresher /usr/local/bin/myanonrefresher
     ```
 
-2. Add the following line to the crontab file:
+2. Add a wrapper script. `run-parts` skips files with a dot in their name, so don't add `.sh`:
+
     ```bash
-    */2 * * * * /tmp/myanonrefresher
+    cat > /etc/periodic/15min/myanonrefresher <<'SCRIPT'
+    #!/bin/sh
+    # Settings for cron runs. Cron doesn't load your shell's environment.
+    # export MAM_ID_FILE=/config/mam_id
+    # export MAR_STATE_FILE=/config/myanonrefresher-state.json
+    exec /usr/local/bin/myanonrefresher -config /config/config.yaml
+    SCRIPT
+    chmod 755 /etc/periodic/15min/myanonrefresher
     ```
 
-   Replace `/tmp/myanonrefresher` with the full path to your binary if it is stored elsewhere.
+3. Check that it works:
 
-3. Save and exit the editor.
+    ```bash
+    run-parts --test /etc/periodic/15min      # should list myanonrefresher
+    /etc/periodic/15min/myanonrefresher; echo "exit=$?"
+    ```
 
-This will schedule the binary to execute every 2 hours. You can adjust the timing by modifying the cron expression.
+Because MAM is contacted every 15 minutes, a failed update (for example a 429) is retried on the next run.
+
+On other systems, add a crontab line instead, for example `*/15 * * * * /usr/local/bin/myanonrefresher` (every 15 minutes).
+
+## Development
+
+```bash
+go vet ./...
+go test -race ./...
+```
+
+The tests use fake MAM and ipinfo.io servers (`net/http/httptest`). They cover cookie rotation, 403, 429 and redirect replies, retries, IP mismatches, the state file and settings precedence.
+
+Layout:
+
+| Path | Purpose |
+|---|---|
+| `main.go` | Entry point and exit codes |
+| `internal/app` | One run: IP checks, MAM update, logging, state |
+| `internal/config` | Flags, environment variables, `config.yaml` |
+| `internal/mam` | MAM `jsonIp.php` and `dynamicSeedbox.php` |
+| `internal/ipinfo` | ipinfo.io lookup |
+| `internal/httpx` | Shared HTTP client, retries, status checks |
+| `internal/state` | State file read and atomic write |
+| `internal/logging` | Console and rotating file logger |

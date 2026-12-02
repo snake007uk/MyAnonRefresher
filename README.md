@@ -7,7 +7,7 @@ Each run:
 1. Reads the settings, then the state file.
 2. Asks MAM (`jsonIp.php`) and ipinfo.io for your public IP and ASN. If they differ, it logs a **WARNING** and uses MAM's answer.
 3. Sends the update to MAM (`dynamicSeedbox.php`) with your `mam_id` cookie. This happens on every run, even if the IP hasn't changed, so the cookie is checked every time.
-4. If MAM sends back a new `mam_id`, it saves it to the state file, logs it (last 4 characters only) and uses it from then on.
+4. If MAM sends back a new `mam_id`, it saves it to the state file, logs that the cookie has changed (first 8 characters of the old and new cookie only) and uses it from then on.
 5. Logs any IP or ASN change as `IP old → new, ASN old → new`.
 6. Saves the state file and exits with `0` if MAM accepted the update, or `1` otherwise.
 
@@ -35,6 +35,7 @@ Each setting is taken from the first of these that is set: command-line flag, en
 - A missing config file is fine at the default path, but it is an error if you name it with `-config` or `MAR_CONFIG_FILE`.
 - Unknown keys in `config.yaml` are an error, which catches typos.
 - Run `myanonrefresher -h` to list the flags.
+- Without an ipinfo.io token, lookups share ipinfo.io's anonymous limit with everyone on your IP, so on a VPN you will often get HTTP 429. Get a free token at ipinfo.io and set `ipinfo_token` in `config.yaml` (or `IPINFO_TOKEN` in the environment).
 
 Example `config.yaml`:
 
@@ -54,12 +55,13 @@ Keep `config.yaml` private: `chmod 600 /config/config.yaml`.
 
 The state file is JSON, written to a temp file and then renamed so it is never left half-written, with permissions `0600`. It holds:
 
-- the IP and ASN MAM last saw, and the IP and ASN ipinfo.io last saw
+- the IP and ASN MAM last saw, and the IP and ASN ipinfo.io last saw (cleared when the ipinfo.io lookup fails)
 - the time of the last run and of the last successful update
 - the last result: HTTP status, MAM's message, and any error
-- the latest `mam_id` MAM rotated to, and a SHA-256 hash of your configured `mam_id`
+- `mam_id`: the latest cookie MAM rotated to, which changes on most runs
+- `configured_mam_id_sha256`: a SHA-256 hash of the `mam_id` in your config
 
-If you change the `mam_id` in your config, the program sees that the hash no longer matches and uses your new value instead of the saved one.
+The program never writes to `config.yaml`, so the `mam_id` there stays as you pasted it, and `configured_mam_id_sha256` changes only when you edit it. If you change the `mam_id` in your config, the program sees that the hash no longer matches and uses your new value instead of the saved one.
 
 By default the state file sits next to `config.yaml` in `/config`, so the latest `mam_id` survives a reboot. The program must be able to write to `/config`. Don't put the state file in `/tmp`, which is often cleared on reboot. If the state file is lost, the program goes back to the `mam_id` in your config, which MAM may have already replaced.
 
@@ -78,7 +80,8 @@ Logs go to the console and to the log file. The log file rotates at 5 MB, keeps 
 | MAM rejected the update (HTTP 403, e.g. invalid cookie or wrong session type) | ERROR |
 | MAM redirected the request, which usually means the cookie is invalid or expired (redirects are not followed) | ERROR |
 | MAM and ipinfo.io report different IPs or ASNs | WARN |
-| MAM rotated the cookie | INFO |
+| ipinfo.io rate-limited the lookup (HTTP 429, common on shared VPN IPs); the run carries on with MAM's IP. Set `ipinfo_token` (free at ipinfo.io) to raise the limit | WARN |
+| MAM rotated the cookie (`The mam_id cookie has changed: MAM replaced Ab12Cd34… with Ef56Gh78…`, first 8 characters only) | INFO |
 | IP or ASN changed | INFO |
 | A request failed and is being retried | WARN |
 

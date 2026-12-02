@@ -27,6 +27,7 @@ type fakeServers struct {
 	update        func(w http.ResponseWriter, r *http.Request)
 	ipinfoCalls   int
 	ipinfoBadOnce bool
+	ipinfo429     bool
 	cookiesSeen   []string
 	userAgents    []string
 }
@@ -51,6 +52,10 @@ func newFake(t *testing.T) (*fakeServers, *httptest.Server) {
 			f.update(w, r)
 		case "/ipinfo":
 			f.ipinfoCalls++
+			if f.ipinfo429 {
+				writeJSON(w, 429, map[string]any{"status": 429, "error": map[string]any{"title": "Rate limit hit"}})
+				return
+			}
 			if f.ipinfoBadOnce && f.ipinfoCalls == 1 {
 				w.Write([]byte("<html>not json"))
 				return
@@ -109,7 +114,7 @@ func TestRotatedCookieIsSavedAndUsed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(logs, "MAM rotated the mam_id cookie ("+preview("configured-aaaa")+" → "+preview("rotated-bbbb")+")") {
+	if !strings.Contains(logs, "The mam_id cookie has changed: MAM replaced configu… with rotate…") {
 		t.Errorf("missing rotation log:\n%s", logs)
 	}
 	if strings.Contains(logs, "configured-aaaa") || strings.Contains(logs, "rotated-bbbb") {
@@ -141,13 +146,16 @@ func TestRotatedCookieIsSavedAndUsed(t *testing.T) {
 	}
 }
 
-func TestPreviewDistinguishesCookiesWithSamePadding(t *testing.T) {
-	a, b := preview("abcXYZ%3D%3D"), preview("defUVW%3D%3D")
-	if a == b {
-		t.Errorf("preview(%q) == preview(%q) == %q", "abcXYZ%3D%3D", "defUVW%3D%3D", a)
+func TestPreviewShowsOnlyTheStart(t *testing.T) {
+	tests := map[string]string{
+		"abcdefghXYZ%3D%3D": "abcdefgh…",
+		"abcd":              "ab…",
+		"":                  "(empty)",
 	}
-	if strings.Contains(a, "%3D") {
-		t.Errorf("preview leaks cookie text: %q", a)
+	for cookie, want := range tests {
+		if got := preview(cookie); got != want {
+			t.Errorf("preview(%q) = %q, want %q", cookie, got, want)
+		}
 	}
 }
 
@@ -187,6 +195,28 @@ func TestBadJSONIsRetried(t *testing.T) {
 	}
 	if got := loadState(t, stateFile).IPInfoIP; got != "1.1.1.1" {
 		t.Errorf("ipinfo IP = %q", got)
+	}
+}
+
+func TestIPInfoRateLimitFallsBackToMAM(t *testing.T) {
+	f, srv := newFake(t)
+	f.ipinfo429 = true
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	err, logs := runOnce(t, srv, stateFile, "cookie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.ipinfoCalls != 1 {
+		t.Errorf("ipinfo calls = %d, want 1", f.ipinfoCalls)
+	}
+	if !strings.Contains(logs, "ipinfo.io rate-limited this IP") || !strings.Contains(logs, "set ipinfo_token") {
+		t.Errorf("missing rate-limit warning:\n%s", logs)
+	}
+	if strings.Contains(logs, "Rate limit hit") {
+		t.Errorf("raw ipinfo.io body leaked into logs:\n%s", logs)
+	}
+	if s := loadState(t, stateFile); s.IP != "1.1.1.1" || s.IPInfoIP != "" {
+		t.Errorf("state IP = %q, ipinfo IP = %q", s.IP, s.IPInfoIP)
 	}
 }
 

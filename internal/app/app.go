@@ -53,7 +53,7 @@ func Run(ctx context.Context, o Options) error {
 	res, upErr := mamClient.Update(ctx, cookie)
 
 	if res.RotatedCookie != "" {
-		log.Info().Msgf("MAM rotated the mam_id cookie (%s → %s); saved to the state file and used from now on",
+		log.Info().Msgf("The mam_id cookie has changed: MAM replaced %s with %s; saved to the state file and used from now on",
 			preview(cookie), preview(res.RotatedCookie))
 		next.MAMID = res.RotatedCookie
 	}
@@ -104,7 +104,16 @@ func lookupIP(ctx context.Context, log zerolog.Logger, m *mam.Client, ip *ipinfo
 	}
 
 	info, ipErr := ip.Lookup(ctx)
-	if ipErr != nil {
+	var statusErr *httpx.StatusError
+	if errors.As(ipErr, &statusErr) && statusErr.Code == http.StatusTooManyRequests {
+		hint := "set ipinfo_token (IPINFO_TOKEN) to raise the limit"
+		if ip.Token != "" {
+			hint = "the configured ipinfo_token has used up its quota"
+		}
+		log.Warn().Int("http_status", statusErr.Code).
+			Msgf("ipinfo.io rate-limited this IP (429 Too Many Requests; common on shared VPN IPs); %s. Skipping the cross-check", hint)
+		next.IPInfoIP, next.IPInfoASN = "", 0
+	} else if ipErr != nil {
 		log.Warn().Err(ipErr).Msg("Could not get the IP from ipinfo.io")
 		next.IPInfoIP, next.IPInfoASN = "", 0
 	} else {
@@ -190,13 +199,12 @@ func logUpdate(log zerolog.Logger, res mam.UpdateResult, err error) {
 	}
 }
 
-// preview identifies a cookie in logs without revealing it: the first 8 hex
-// characters of its SHA-256. The cookie's own tail is not used because MAM
+// preview identifies a cookie in logs without revealing it: its first 8
+// characters (at most half of a short one). The tail is not used because MAM
 // cookies often end in the same URL-encoded base64 padding ("%3D%3D").
 func preview(cookie string) string {
 	if cookie == "" {
 		return "(empty)"
 	}
-	sum := sha256.Sum256([]byte(cookie))
-	return "sha256:" + hex.EncodeToString(sum[:4])
+	return cookie[:min(8, len(cookie)/2)] + "…"
 }

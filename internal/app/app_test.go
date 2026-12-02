@@ -109,7 +109,7 @@ func TestRotatedCookieIsSavedAndUsed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(logs, "MAM rotated the mam_id cookie (…aaaa → …bbbb)") {
+	if !strings.Contains(logs, "MAM rotated the mam_id cookie ("+preview("configured-aaaa")+" → "+preview("rotated-bbbb")+")") {
 		t.Errorf("missing rotation log:\n%s", logs)
 	}
 	if strings.Contains(logs, "configured-aaaa") || strings.Contains(logs, "rotated-bbbb") {
@@ -138,6 +138,16 @@ func TestRotatedCookieIsSavedAndUsed(t *testing.T) {
 		if ua != "MyAnonRefresher/test" {
 			t.Errorf("User-Agent = %q", ua)
 		}
+	}
+}
+
+func TestPreviewDistinguishesCookiesWithSamePadding(t *testing.T) {
+	a, b := preview("abcXYZ%3D%3D"), preview("defUVW%3D%3D")
+	if a == b {
+		t.Errorf("preview(%q) == preview(%q) == %q", "abcXYZ%3D%3D", "defUVW%3D%3D", a)
+	}
+	if strings.Contains(a, "%3D") {
+		t.Errorf("preview leaks cookie text: %q", a)
 	}
 }
 

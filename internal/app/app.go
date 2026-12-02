@@ -190,10 +190,13 @@ func logUpdate(log zerolog.Logger, res mam.UpdateResult, err error) {
 	}
 }
 
-// preview shows only the last 4 characters of a cookie.
+// preview identifies a cookie in logs without revealing it: the first 8 hex
+// characters of its SHA-256. The cookie's own tail is not used because MAM
+// cookies often end in the same URL-encoded base64 padding ("%3D%3D").
 func preview(cookie string) string {
-	if len(cookie) <= 4 {
-		return "…"
+	if cookie == "" {
+		return "(empty)"
 	}
-	return "…" + cookie[len(cookie)-4:]
+	sum := sha256.Sum256([]byte(cookie))
+	return "sha256:" + hex.EncodeToString(sum[:4])
 }
